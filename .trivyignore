@@ -1,0 +1,61 @@
+# Regla: cada excepcion debe tener una razon documentada.
+# Estado actual: excepcion temporal documentada.
+#
+# Razon comun (aplica a todos los CVE de este archivo):
+# - La imagen oficial shlinkio/shlink:5.1.9 (alpine 3.24.4) es la ultima
+#   disponible; no existe una imagen posterior que incluya los fixes.
+# - Despliegue temporal de laboratorio, con destroy posterior.
+# - ALB restringido por Security Group a ALLOWED_CIDR.
+# - Todos estos CVE TIENEN fix disponible. NO se afirma que no sean
+#   explotables y NO se ha verificado que Shlink no use esas rutas de codigo.
+# - El riesgo se acepta de forma consciente y temporal.
+# - Alternativa futura: reconstruir la imagen con `apk upgrade` para aplicar
+#   los fixes de los paquetes Alpine.
+#
+# Aprobo: [TU NOMBRE O ROL]
+# Revisar antes de: 2027-03-06
+# Cada excepcion caduca sola el 2027-03-06 (exp). Toda linea CVE debe llevar exp.
+
+# busybox, busybox-binsh, ssl_client 1.37.0-r31 (fix: r32)
+# Info disclosure por HTTP daemon sin configurar.
+CVE-2026-140044 exp:2027-03-06
+
+# openssl, libssl3, libcrypto3 3.5.9-r1 (fix: 3.5.10-r0)
+# DoS por cola ilimitada de frames QUIC.
+CVE-2026-107494 exp:2027-03-06
+
+# openssl, libssl3, libcrypto3 3.5.9-r1 (fix: 3.5.9-r2)
+# DoS por fuga de memoria en QUIC.
+CVE-2026-124709 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r5)
+# xmlcatalog: buffer overflow.
+CVE-2026-11979 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r4)
+# Heap overflow.
+CVE-2026-86138 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r4)
+# Overflow en xmlURIEscapeStr.
+CVE-2026-86139 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r4)
+# Stack overflow en xmlSnprintfElements.
+CVE-2026-86140 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r4)
+# Heap overflow en xmlXPtrEval.
+CVE-2026-86142 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r4)
+# Integer overflow en write callbacks.
+CVE-2026-86143 exp:2027-03-06
+
+# libxml2 2.13.9-r2 (fix: r3)
+# Info disclosure / SSRF / DoS.
+CVE-2026-86144 exp:2027-03-06
+
+# golang.org/x/net v0.60.0 (fix: v0.62.0), en /etc/shlink/bin/rr (RoadRunner)
+# DoS por HTML malformado.
+CVE-2026-78661 exp:2027-03-06

@@ -1,3 +1,5 @@
+data "aws_region" "current" {}
+
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -169,8 +171,6 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
   ip_protocol                  = "tcp"
   referenced_security_group_id = aws_security_group.app.id
 }
-
-data "aws_region" "current" {}
 
 # Gateway endpoint (gratis): ECR guarda las capas de las imagenes en S3.
 resource "aws_vpc_endpoint" "s3" {

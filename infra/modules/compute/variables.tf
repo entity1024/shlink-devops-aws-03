@@ -1,7 +1,14 @@
 variable "project_name" {
-  type = string
+  description = "Prefijo para nombrar los recursos."
+  type        = string
 }
 
+variable "container_image" {
+  description = "Tag de la imagen de Shlink replicada en ECR (ej. 5.1.9)."
+  type        = string
+}
+
+# --- Red (outputs del modulo network) ---
 variable "vpc_id" {
   type = string
 }
@@ -22,19 +29,13 @@ variable "app_security_group_id" {
   type = string
 }
 
-variable "container_image" {
-  description = "TAG de la imagen de Shlink dentro del repositorio ECR (la URL del repo la aporta el modulo). Debe coincidir con el tag subido a ECR."
-  type        = string
-  default     = "5.1.9"
-}
-
+# --- Base de datos (recursos de database.tf en el root) ---
 variable "db_host" {
   type = string
 }
 
 variable "db_port" {
-  type    = number
-  default = 5432
+  type = number
 }
 
 variable "db_name" {
@@ -46,5 +47,6 @@ variable "db_user" {
 }
 
 variable "database_password_secret_arn" {
-  type = string
+  description = "ARN del secreto con la contrasena de RDS (se inyecta como DB_PASSWORD)."
+  type        = string
 }

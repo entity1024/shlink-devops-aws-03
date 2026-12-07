@@ -1,0 +1,427 @@
+# =============================================================================
+# CI/CD de Shlink en AWS (Terraform + ECS Fargate)
+#
+#   validate : fmt / validate / tflint / checkov        (PR y push, todas las ramas)
+#   plan     : terraform plan SIN apply, rol OIDC RO    (solo pull_request)
+#   deploy   : push a main, gateado por environment     (apply ECR -> imagen -> apply -> verif. ECS/ALB por API)
+#
+# CONFIGURACION NECESARIA EN GITHUB (Settings del repositorio):
+#   Variables (Settings > Secrets and variables > Actions > Variables):
+#     AWS_PLAN_ROLE_ARN    output github_plan_role_arn del bootstrap
+#     AWS_DEPLOY_ROLE_ARN  output github_deploy_role_arn del bootstrap
+#     ALLOWED_CIDR         CIDR con acceso HTTP al ALB, ej. 203.0.113.10/32
+#                          (OBLIGATORIA: si falta, el pipeline falla; no hay
+#                          valor por defecto para no abrir el ALB a 0.0.0.0/0
+#                          en silencio). El ALB queda restringido a esa IP; la
+#                          verificacion final NO usa HTTP desde el runner sino
+#                          la API de AWS (ECS services-stable + ELBv2
+#                          describe-target-health).
+#   Secrets: ninguno (OIDC, sin access keys).
+#   Environment `production` (Settings > Environments > New environment):
+#     - Required reviewers: agrega tu usuario (aprobacion manual antes del
+#       deploy; el job queda en "Waiting" hasta que apruebes).
+#     - Deployment branches and tags: "Selected branches" = main (esto es lo
+#       que limita el rol de deploy a main, junto con el claim sub del OIDC).
+#   Prerequisito unico: aplicar a mano infra/bootstrap (crea el proveedor OIDC
+#   y los dos roles). Ver infra/bootstrap/oidc.tf.
+# =============================================================================
+name: ci-cd
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+  # Version de Terraform fijada (>= 1.10 requerido por use_lockfile).
+  TF_VERSION: "1.17.1"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "0"
+  TFLINT_VERSION: v0.66.0
+  CHECKOV_VERSION: "3.4.14"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  validate:
+    name: Validar IaC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive -diff infra
+
+      - name: terraform validate (infra)
+        working-directory: infra
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      - name: terraform validate (bootstrap)
+        working-directory: infra/bootstrap
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      - name: Instalar tflint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint
+        working-directory: infra
+        env:
+          # Evita el rate limit anonimo al descargar el plugin del ruleset AWS.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
+
+      - name: Instalar Python (para Checkov)
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: "3.12"
+
+      # Checkov bloquea el pipeline si algun check falla (sin --soft-fail).
+      - name: Checkov (infra/)
+        run: |
+          python -m pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+          checkov --config-file .checkov.yaml --directory infra
+
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Terraform plan (solo lectura)
+    if: github.event_name == 'pull_request'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC hacia AWS
+    # Un plan por PR; no se cancela uno en curso para no dejar un .tflock huerfano.
+    concurrency:
+      group: terraform-plan-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    env:
+      PLAN_FILE: ${{ github.workspace }}/plan.txt
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolver ALLOWED_CIDR e imagen
+        env:
+          ALLOWED_CIDR: ${{ vars.ALLOWED_CIDR }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ALLOWED_CIDR}" ]; then
+            echo "::error::Falta la variable de repositorio ALLOWED_CIDR (ej. 203.0.113.10/32). No se usa 0.0.0.0/0 por defecto."
+            exit 1
+          fi
+          if ! printf '%s' "${ALLOWED_CIDR}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'; then
+            echo "::error::ALLOWED_CIDR no tiene formato CIDR IPv4 valido."
+            exit 1
+          fi
+          ref=$(grep -Em1 '^[[:space:]]*image:[[:space:]]*shlinkio/shlink:' compose/docker-compose.yml | sed -E 's/^[[:space:]]*image:[[:space:]]*([^[:space:]]+).*/\1/')
+          tag=${ref#*:}; tag=${tag%%@*}
+          if [ -z "${tag}" ]; then echo "::error::No se pudo leer el tag de compose"; exit 1; fi
+          echo "::add-mask::${ALLOWED_CIDR%/*}"
+          echo "TF_VAR_allowed_cidr=${ALLOWED_CIDR}" >> "$GITHUB_ENV"
+          echo "TF_VAR_container_image=${tag}" >> "$GITHUB_ENV"
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Credenciales AWS (OIDC, rol plan de solo lectura)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-plan-${{ github.run_id }}
+
+      - name: terraform init
+        working-directory: infra
+        run: terraform init
+
+      # Sin -out y sin apply. Terraform enmascara los valores marcados como
+      # sensitive en la salida del plan; igualmente solo se publica el texto.
+      - name: terraform plan
+        id: plan
+        working-directory: infra
+        run: |
+          set +e
+          terraform plan -no-color -lock=false -detailed-exitcode > "${PLAN_FILE}" 2>&1
+          code=$?
+          set -e
+          # 0 = sin cambios, 2 = hay cambios; cualquier otro codigo es error.
+          if [ "${code}" -ne 0 ] && [ "${code}" -ne 2 ]; then
+            echo "::error::terraform plan fallo (codigo ${code}). Ver el resumen del job."
+            exit "${code}"
+          fi
+
+      # Repo PUBLICO: el plan completo contiene tu IP y el ID de cuenta, asi que
+      # NO se publica. Solo la linea de resumen ("Plan: X to add...").
+      - name: Resumen del plan (sin detalles)
+        if: always()
+        run: |
+          {
+            echo "## Terraform plan (infra)"
+            echo
+            if [ -f "${PLAN_FILE}" ]; then
+              grep -E '^(Plan:|No changes)' "${PLAN_FILE}" || echo "Sin resumen (ver si el plan fallo)."
+            else
+              echo "Sin salida de plan."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Desplegar (production)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Aprobacion manual: se configura en Settings > Environments > production.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # OIDC hacia AWS
+    # Un solo apply a la vez sobre el state de prod. NO se cancela un apply en
+    # curso (cancelarlo a medias corrompe/bloquea el state). Mismo group que
+    # destruir.yaml.
+    concurrency:
+      group: terraform-prod-state
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolver ALLOWED_CIDR e imagen pinneada
+        working-directory: ${{ github.workspace }}
+        env:
+          ALLOWED_CIDR: ${{ vars.ALLOWED_CIDR }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ALLOWED_CIDR}" ]; then
+            echo "::error::Falta la variable de repositorio ALLOWED_CIDR (ej. 203.0.113.10/32). No se usa 0.0.0.0/0 por defecto."
+            exit 1
+          fi
+          if ! printf '%s' "${ALLOWED_CIDR}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'; then
+            echo "::error::ALLOWED_CIDR no tiene formato CIDR IPv4 valido."
+            exit 1
+          fi
+          if [ "${ALLOWED_CIDR}" = "0.0.0.0/0" ]; then
+            echo "::warning::ALLOWED_CIDR=0.0.0.0/0: el ALB queda abierto a todo internet. Lo esperado es tu IP /32 (el ALB queda restringido a ella; la verificacion usa la API de AWS, no HTTP)."
+          fi
+          # Fuente unica de verdad: la linea de shlink en compose/docker-compose.yml
+          ref=$(grep -Em1 '^[[:space:]]*image:[[:space:]]*shlinkio/shlink:' compose/docker-compose.yml | sed -E 's/^[[:space:]]*image:[[:space:]]*([^[:space:]]+).*/\1/')
+          tag=${ref#*:}; tag=${tag%%@*}
+          digest=""
+          case "${ref}" in *@sha256:*) digest=${ref#*@} ;; esac
+          if [ -z "${tag}" ]; then echo "::error::No se pudo leer el tag de compose"; exit 1; fi
+          if ! printf '%s' "${tag}" | grep -Eq '^[A-Za-z0-9._-]+$'; then echo "::error::Tag con formato inesperado"; exit 1; fi
+          echo "::add-mask::${ALLOWED_CIDR%/*}"
+          echo "TF_VAR_allowed_cidr=${ALLOWED_CIDR}" >> "$GITHUB_ENV"
+          echo "TF_VAR_container_image=${tag}" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "IMAGE_DIGEST=${digest}" >> "$GITHUB_ENV"
+          echo "Imagen oficial: shlinkio/shlink:${tag} ${digest}"
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Credenciales AWS (OIDC, rol deploy)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-deploy-${{ github.run_id }}
+
+      - name: terraform init
+        run: terraform init
+
+      # (a) Huevo-gallina: el ECR debe existir antes de subir la imagen.
+      - name: Apply dirigido del ECR (repositorio + lifecycle policy)
+        run: |
+          terraform apply -auto-approve -lock-timeout=10m \
+            -target=module.compute.aws_ecr_repository.shlink \
+            -target=module.compute.aws_ecr_lifecycle_policy.shlink
+
+      # (b) Replicar la imagen oficial pinneada al ECR.
+      - name: Login en ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Resolver URL del repositorio ECR
+        run: |
+          set -euo pipefail
+          # Se consulta ECR directamente: tras un apply con -target los outputs
+          # del root pueden no estar actualizados en el state.
+          uri=$(aws ecr describe-repositories --repository-names shlink-shlink --query 'repositories[0].repositoryUri' --output text)
+          case "${uri}" in *.dkr.ecr.${AWS_REGION}.amazonaws.com/shlink-shlink) ;; *) echo "::error::URI de ECR inesperada"; exit 1 ;; esac
+          echo "ECR_URI=${uri}" >> "$GITHUB_ENV"
+
+      # El repo es IMMUTABLE: si el tag ya existe no se sobrescribe ni falla.
+      - name: Comprobar si el tag ya existe en ECR
+        id: exists
+        run: |
+          set +e
+          out=$(aws ecr describe-images --repository-name shlink-shlink --image-ids "imageTag=${IMAGE_TAG}" 2>&1)
+          code=$?
+          set -e
+          if [ "${code}" -eq 0 ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::El tag ${IMAGE_TAG} ya existe en ECR (IMMUTABLE). Se omiten pull, escaneo y push."
+          elif printf '%s' "${out}" | grep -q 'ImageNotFoundException'; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Fallo consultando ECR: ${out}"
+            exit 1
+          fi
+
+      - name: Pull de shlinkio/shlink (linux/amd64, pinneada por tag y digest)
+        if: steps.exists.outputs.present == 'false'
+        run: |
+          set -euo pipefail
+          src="shlinkio/shlink:${IMAGE_TAG}"
+          if [ -n "${IMAGE_DIGEST}" ]; then src="${src}@${IMAGE_DIGEST}"; fi
+          docker pull --platform linux/amd64 "${src}"
+          docker tag "${src}" "${ECR_URI}:${IMAGE_TAG}"
+
+      # Falla si hay HIGH/CRITICAL, salvo excepciones documentadas en .trivyignore
+      - name: Trivy (HIGH/CRITICAL bloquean)
+        if: steps.exists.outputs.present == 'false'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.ECR_URI }}:${{ env.IMAGE_TAG }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: ${{ github.workspace }}/.trivyignore
+          format: table
+
+      - name: Push de la imagen a ECR
+        if: steps.exists.outputs.present == 'false'
+        run: |
+          set +e
+          out=$(docker push "${ECR_URI}:${IMAGE_TAG}" 2>&1)
+          code=$?
+          set -e
+          if [ "${code}" -eq 0 ]; then
+            echo "Imagen subida: shlink-shlink:${IMAGE_TAG}"
+          elif printf '%s' "${out}" | grep -q 'ImageTagAlreadyExistsException'; then
+            echo "::notice::El tag aparecio en ECR durante el push (carrera); se conserva el existente."
+          else
+            printf '%s\n' "${out}"
+            exit "${code}"
+          fi
+
+      # (c) Apply completo (plan guardado solo en el runner y aplicado tal cual).
+      - name: terraform plan (completo)
+        run: terraform plan -no-color -lock-timeout=10m -out=tfplan
+
+      - name: Resumen del plan
+        run: |
+          {
+            echo "## Terraform plan aplicado (infra)"
+            echo '```'
+            terraform show -no-color tfplan | head -c 60000
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: terraform apply (completo)
+        run: terraform apply -no-color -lock-timeout=10m tfplan
+
+      # Verificacion post-apply por la API de AWS (no por HTTP). El SG del ALB
+      # solo admite ALLOWED_CIDR (tu IP /32), asi que el runner de GitHub no
+      # puede llegar al ALB; en cambio ECS y ELBv2 se consultan por API con el
+      # rol OIDC de deploy. Este paso falla (no se ignora): si el servicio no
+      # se estabiliza o los targets no quedan healthy, el job termina en error.
+      - name: Verificar servicio ECS y targets del ALB (API de AWS)
+        run: |
+          set -euo pipefail
+          cluster=$(terraform output -raw ecs_cluster_name)
+          service=$(terraform output -raw ecs_service_name)
+          echo "Cluster: ${cluster} | Servicio: ${service}"
+
+          echo "Esperando a que el servicio ECS se estabilice..."
+          aws ecs wait services-stable --cluster "${cluster}" --services "${service}"
+
+          tg=$(aws ecs describe-services --cluster "${cluster}" --services "${service}" \
+            --query 'services[0].loadBalancers[0].targetGroupArn' --output text)
+          if [ -z "${tg}" ] || [ "${tg}" = "None" ]; then
+            echo "::error::El servicio ${service} no tiene target group asociado."
+            exit 1
+          fi
+
+          # Hasta 40 intentos x 15s = ~10 min. Exige >=1 target y TODOS healthy.
+          for i in $(seq 1 40); do
+            states=$(aws elbv2 describe-target-health --target-group-arn "${tg}" \
+              --query 'TargetHealthDescriptions[].TargetHealth.State' --output text)
+            total=$(printf '%s\n' ${states} | grep -c . || true)
+            healthy=$(printf '%s\n' ${states} | grep -c '^healthy$' || true)
+            echo "Intento ${i}/40: targets=${total} healthy=${healthy} estados=[${states}]"
+            if [ "${total}" -ge 1 ] && [ "${total}" -eq "${healthy}" ]; then
+              echo "Todos los targets (${healthy}/${total}) estan healthy."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Los targets del ALB no quedaron todos healthy tras ~10 minutos."
+          exit 1
+
+      # Diagnostico NO sensible (solo mensajes de eventos y motivos de parada;
+      # no imprime variables de entorno, task definitions ni secretos).
+      - name: Diagnostico ECS (solo si falla la verificacion)
+        if: failure()
+        run: |
+          set +e
+          cluster=$(terraform output -raw ecs_cluster_name 2>/dev/null)
+          service=$(terraform output -raw ecs_service_name 2>/dev/null)
+          if [ -z "${cluster}" ] || [ -z "${service}" ]; then
+            echo "Sin outputs de cluster/servicio; no hay diagnostico disponible."
+            exit 0
+          fi
+          echo "--- Ultimos 5 eventos del servicio ${service} ---"
+          aws ecs describe-services --cluster "${cluster}" --services "${service}" \
+            --query 'services[0].events[:5].message' --output text | tr '\t' '\n'
+          echo "--- Motivo de parada de tareas recientes ---"
+          tasks=$(aws ecs list-tasks --cluster "${cluster}" --service-name "${service}" \
+            --desired-status STOPPED --max-items 5 --query 'taskArns' --output text)
+          if [ -n "${tasks}" ] && [ "${tasks}" != "None" ]; then
+            aws ecs describe-tasks --cluster "${cluster}" --tasks ${tasks} \
+              --query 'tasks[].{stopCode:stopCode,stoppedReason:stoppedReason}' --output table
+          else
+            echo "No hay tareas detenidas recientes."
+          fi
+          exit 0

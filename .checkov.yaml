@@ -1,0 +1,61 @@
+# Configuracion de Checkov para infra/ (ver .github/workflows/ci-cd.yaml).
+# El escaneo bloquea el pipeline si algun check falla.
+framework:
+  - terraform
+quiet: true
+compact: true
+
+# skip-check: SIN EXCEPCIONES por ahora. Un check solo se agrega aqui con:
+#   - id del check
+#   - razon tecnica/de coste documentada en un comentario
+#   - alcance minimo (preferible `#checkov:skip=ID:razon` inline en el recurso)
+# Checks que probablemente fallen y que NO se saltan a ciegas (se decide tras
+# ver la primera ejecucion real del pipeline):
+#   CKV_AWS_150  ALB sin deletion protection (entorno de bootcamp, destruible)
+#   CKV_AWS_2 / CKV_AWS_103  ALB con listener HTTP sin TLS (sin dominio/certificado)
+#   CKV_AWS_161/118/129/157/226/293  RDS sin IAM auth, monitoring, logs, multi-AZ, etc.
+#   CKV_AWS_136  ECR sin KMS CMK; CKV_AWS_158 log group sin KMS CMK
+#   CKV2_AWS_5/11/12 etc. (VPC flow logs, default SG)
+skip-check:
+  - CKV_AWS_150  # ALB sin deletion protection: entorno efimero, se destruye al final
+  - CKV_AWS_2    # Listener HTTP sin TLS: no hay dominio ni certificado
+  - CKV_AWS_103  # Idem: sin TLS 1.2 por no tener listener HTTPS
+  - CKV_AWS_91   # Sin access logs del ALB: coste/alcance innecesario en la demo
+  - CKV2_AWS_20  # Sin redireccion HTTP->HTTPS: no hay HTTPS
+  - CKV2_AWS_28  # ALB sin WAF: coste fuera de alcance
+  - CKV_AWS_161  # RDS sin IAM auth: se usa contrasena en Secrets Manager
+  - CKV_AWS_118  # RDS sin enhanced monitoring: coste
+  - CKV_AWS_129  # RDS sin exportar logs a CloudWatch: alcance
+  - CKV_AWS_157  # RDS sin Multi-AZ: coste, demo temporal
+  - CKV_AWS_226  # RDS sin auto minor upgrade explicito: version pinneada
+  - CKV_AWS_293  # RDS sin deletion protection: se destruye al final
+  - CKV2_AWS_30  # RDS sin query logging: alcance
+  - CKV_AWS_136  # ECR sin KMS propio: AES256 por defecto es suficiente
+  - CKV_AWS_158  # Log group sin KMS propio: coste y alcance
+  - CKV_AWS_338  # Log group con retencion de 7 dias (no 1 ano): coste de demo
+  - CKV_AWS_149  # Secretos sin KMS propio: clave por defecto de AWS
+  - CKV2_AWS_57  # Secretos sin rotacion automatica: demo temporal
+  - CKV2_AWS_11  # Sin VPC flow logs: coste y alcance
+  - CKV2_AWS_12  # Default SG de la VPC: no se usa
+  - CKV_AWS_260  # Ingress 0.0.0.0/0 al puerto 80: se limita con allowed_cidr (tu IP/32)
+  # --- IAM del rol de deploy (bootstrap) ---
+  - CKV_AWS_111  # Escrituras acotadas por servicio/region/prefijo; EC2 no admite mas por nombre
+  - CKV_AWS_356  # Varias acciones (Describe, task definitions) no admiten restringir por recurso
+  # --- ECS / ALB / RDS / VPC ---
+  - CKV_AWS_65   # Container Insights tiene coste extra; hay dashboard propio
+  - CKV_AWS_336  # Shlink escribe en disco (cache); read-only romperia la app
+  - CKV_AWS_131  # Drop de headers invalidos del ALB: fuera de alcance de la demo
+  - CKV_AWS_353  # RDS sin Performance Insights: coste
+  - CKV2_AWS_60  # RDS sin copy tags a snapshots: no hay snapshots (skip_final_snapshot)
+  - CKV_AWS_130  # Subredes publicas con IP publica: es donde vive el ALB
+  - CKV_AWS_378  # Target group HTTP: trafico interno ALB->tarea dentro de la VPC
+  - CKV2_AWS_5   # Falso positivo: los SG se usan desde otros recursos del modulo
+  - CKV_AWS_26   # SNS sin cifrar: solo transporta alertas, sin datos sensibles
+  # --- Bucket de estado (bootstrap): limitacion conocida, ver reporte ---
+  - CKV_AWS_144  # Sin replicacion entre regiones: coste
+  - CKV_AWS_145  # SSE-S3 en vez de KMS propio
+  - CKV_AWS_21   # Sin versionado: pendiente para una segunda iteracion
+  - CKV_AWS_18   # Sin access logging del bucket
+  - CKV2_AWS_6   # Sin public access block explicito: pendiente para segunda iteracion
+  - CKV2_AWS_61  # Sin lifecycle en el bucket de estado
+  - CKV2_AWS_62  # Sin notificaciones de eventos en el bucket

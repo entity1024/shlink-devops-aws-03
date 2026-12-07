@@ -1,30 +1,29 @@
 variable "project_name" {
-  description = "Nombre del proyecto"
+  description = "Prefijo para nombrar los recursos."
   type        = string
 }
 
 variable "vpc_cidr" {
-  description = "Rango CIDR de la VPC"
+  description = "CIDR de la VPC."
   type        = string
 }
 
 variable "availability_zones" {
-  description = "Zonas de disponibilidad"
+  description = "AZs de las subnets (el ALB exige al menos dos)."
   type        = list(string)
 }
 
 variable "public_subnet_cidrs" {
-  description = "CIDR de subnets públicas"
+  description = "CIDRs de las subnets publicas (ALB), una por AZ."
   type        = list(string)
 }
 
 variable "private_subnet_cidrs" {
-  description = "CIDR de subnets privadas"
+  description = "CIDRs de las subnets privadas (ECS, RDS, endpoints), una por AZ."
   type        = list(string)
 }
 
 variable "allowed_cidr" {
-  description = "CIDR con acceso HTTP (80) al ALB. Por defecto abierto a Internet; restringelo a tu IP (ej. 203.0.113.10/32)."
+  description = "CIDR con acceso HTTP al ALB."
   type        = string
-  default     = "0.0.0.0/0"
 }

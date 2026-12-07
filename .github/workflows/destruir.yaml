@@ -1,0 +1,118 @@
+# =============================================================================
+# Destruccion controlada de infra (NUNCA toca infra/bootstrap).
+# Se lanza a mano: Actions > destruir > Run workflow, escribiendo DESTRUIR.
+# Requiere aprobacion del environment `production` (igual que el deploy).
+# Reusa el rol OIDC de deploy (vars.AWS_DEPLOY_ROLE_ARN).
+# =============================================================================
+name: destruir
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmacion:
+        description: "Escribe exactamente DESTRUIR para confirmar la destruccion de infra"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+  TF_VERSION: "1.17.1"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "0"
+
+jobs:
+  destruir:
+    name: Destruir infra
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    # MISMO group que el apply de ci-cd.yaml: nunca dos operaciones sobre el state a la vez.
+    concurrency:
+      group: terraform-prod-state
+      cancel-in-progress: false
+    steps:
+      - name: Validar confirmacion
+        env:
+          CONFIRMACION: ${{ inputs.confirmacion }}
+        run: |
+          if [ "${CONFIRMACION}" != "DESTRUIR" ]; then
+            echo "::error::Confirmacion invalida. Hay que escribir exactamente DESTRUIR."
+            exit 1
+          fi
+
+      - name: Validar rama
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Ejecutar este workflow solo desde main."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Credenciales AWS (OIDC, rol deploy)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-destroy-${{ github.run_id }}
+
+      - name: terraform init (infra)
+        working-directory: infra
+        run: terraform init
+
+      # allowed_cidr ya no tiene default; no influye en el destroy, pero
+      # Terraform exige un valor valido, asi que se pasa uno inerte.
+      - name: terraform destroy (infra)
+        working-directory: infra
+        run: terraform destroy -auto-approve -no-color -lock-timeout=10m -var="allowed_cidr=127.0.0.1/32"
+
+      # Solo lectura: lista lo que siga etiquetado Project=Shlink-DevOps.
+      # Nota: el bucket de estado y los roles OIDC (bootstrap) llevan ese tag
+      # por default_tags y SE ESPERA que aparezcan; cualquier otra cosa es huerfana.
+      - name: Verificar recursos huerfanos (Project=Shlink-DevOps)
+        run: |
+          set -euo pipefail
+          arns=$(aws resourcegroupstaggingapi get-resources \
+            --region "${AWS_REGION}" \
+            --tag-filters Key=Project,Values=Shlink-DevOps \
+            --query 'ResourceTagMappingList[].ResourceARN' --output text | tr '\t' '\n' | sed '/^$/d' | sort)
+          expected_re=':s3:::shlink-devops-tfstate-|:iam::[0-9]+:(role|policy|oidc-provider)/'
+          orphans=$(printf '%s\n' "${arns}" | grep -Ev "${expected_re}" || true)
+          {
+            echo "## Verificacion de recursos huerfanos"
+            echo
+            echo "Esperados (bootstrap, no se destruyen):"
+            echo '```'
+            printf '%s\n' "${arns}" | grep -E "${expected_re}" || echo "(ninguno)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${orphans}" ]; then
+            echo "::warning::La API de tags (resourcegroupstaggingapi) es de consistencia eventual y puede listar recursos ya borrados. Comprobar con describe-* si quedan de verdad. NO es un fallo del destroy."
+            {
+              echo
+              echo "### POSIBLES HUERFANOS"
+              echo
+              echo "Puede ser un falso positivo: la API de tags es de consistencia eventual y tarda en dejar de listar recursos ya borrados. Comprobar con describe-*."
+              echo '```'
+              printf '%s\n' "${orphans}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "${orphans}"
+          else
+            echo "Sin recursos huerfanos."
+          fi
