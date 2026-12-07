@@ -18,11 +18,55 @@ resource "aws_sns_topic" "alerts" {
 }
 
 resource "aws_sns_topic_subscription" "email" {
-  count = var.alert_email == "" ? 0 : 1
+  # count no admite valores sensitive; el booleano "hay email" no revela el email.
+  count = nonsensitive(var.alert_email != "") ? 1 : 0
 
   topic_arn = aws_sns_topic.alerts.arn
   protocol  = "email"
   endpoint  = var.alert_email
+}
+
+# ================================================================ METRICAS DE APLICACION (desde logs)
+# Shlink 5.1.9 no expone /metrics (verificado: 404 en /metrics, /rest/metrics,
+# /rest/v3/metrics y /prometheus). La señal propia de la app es su access log:
+#   ... Access.INFO - <METODO> <RUTA> <STATUS> <BYTES>
+# Cada metric filter convierte esas lineas en una metrica custom del namespace
+# Shlink/App. Patrones validados con `aws logs test-metric-filter` contra
+# lineas reales del log group.
+locals {
+  app_metrics_namespace = "Shlink/App"
+
+  app_metric_filters = {
+    # Redirect de una short URL valida (302/301). [a-zA-Z0-9_-]+ excluye rutas
+    # con "/" (la API REST), asi que solo cuenta /<shortCode>.
+    RedirectsExitosos = "%Access\\.INFO - GET /[a-zA-Z0-9_-]+ 30[12] %"
+    # Codigo corto inexistente (404 en /<shortCode>). Los 404 de /rest/... no cuentan.
+    CodigosInvalidos = "%Access\\.INFO - GET /[a-zA-Z0-9_-]+ 404 %"
+    # Respuestas 5xx generadas por la propia app (cualquier metodo y ruta).
+    Respuestas5xxApp = "%Access\\.INFO - [A-Z]+ [^ ]+ 5[0-9][0-9] %"
+    # Errores internos registrados por Shlink (no WARNING).
+    ErroresShlink = "?\"Shlink.ERROR\" ?\"Shlink.CRITICAL\" ?\"Shlink.ALERT\" ?\"Shlink.EMERGENCY\""
+    # Alta de short URLs por la API REST (actividad de negocio).
+    ShortUrlsCreadas = "%Access\\.INFO - POST /rest/v[0-9]+/short-urls 200 %"
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "app" {
+  for_each = local.app_metric_filters
+
+  name           = "${local.project_name}-app-${each.key}"
+  log_group_name = module.compute.log_group_name
+  pattern        = each.value
+
+  metric_transformation {
+    name      = each.key
+    namespace = local.app_metrics_namespace
+    value     = "1"
+    # 0 en cada evento de log que no coincide: la serie queda continua y los
+    # ratios no se cortan cuando no hay errores.
+    default_value = "0"
+    unit          = "Count"
+  }
 }
 
 # ================================================================ ALARMAS (violacion de SLO)
@@ -283,6 +327,57 @@ resource "aws_cloudwatch_dashboard" "main" {
           query  = "SOURCE '${module.compute.log_group_name}' | fields @timestamp, @logStream, @message | sort @timestamp desc | limit 50"
         }
       },
+
+      # ---- Metricas de aplicacion (metric filters sobre el access log de Shlink)
+      {
+        type       = "text", x = 0, y = 26, width = 24, height = 1
+        properties = { markdown = "## Aplicacion - metricas custom de Shlink (namespace ${local.app_metrics_namespace}, derivadas de su access log)" }
+      },
+      {
+        type = "metric", x = 0, y = 27, width = 8, height = 6
+        properties = {
+          title  = "Negocio - redirects, codigos invalidos y URLs creadas"
+          region = local.region
+          view   = "timeSeries"
+          stat   = "Sum"
+          period = 60
+          metrics = [
+            [local.app_metrics_namespace, "RedirectsExitosos", { label = "Redirects 30x" }],
+            [local.app_metrics_namespace, "CodigosInvalidos", { label = "Codigos invalidos (404)" }],
+            [local.app_metrics_namespace, "ShortUrlsCreadas", { label = "Short URLs creadas" }],
+          ]
+        }
+      },
+      {
+        type = "metric", x = 8, y = 27, width = 8, height = 6
+        properties = {
+          title  = "Tasa de codigos invalidos (%) sobre peticiones a short URLs"
+          region = local.region
+          view   = "timeSeries"
+          period = 300
+          yAxis  = { left = { min = 0 } }
+          metrics = [
+            [{ expression = "IF((ok + inv) > 0, 100 * inv / (ok + inv), 0)", label = "Codigos invalidos (%)", id = "tasa" }],
+            [local.app_metrics_namespace, "RedirectsExitosos", { id = "ok", stat = "Sum", visible = false }],
+            [local.app_metrics_namespace, "CodigosInvalidos", { id = "inv", stat = "Sum", visible = false }],
+          ]
+        }
+      },
+      {
+        type = "metric", x = 16, y = 27, width = 8, height = 6
+        properties = {
+          title  = "Errores de la app - 5xx propios y errores internos de Shlink"
+          region = local.region
+          view   = "timeSeries"
+          stat   = "Sum"
+          period = 60
+          yAxis  = { left = { min = 0 } }
+          metrics = [
+            [local.app_metrics_namespace, "Respuestas5xxApp", { label = "5xx (access log)", color = "#d62728" }],
+            [local.app_metrics_namespace, "ErroresShlink", { label = "Shlink.ERROR+", color = "#ff7f0e" }],
+          ]
+        }
+      },
     ]
   })
 }
@@ -290,9 +385,11 @@ resource "aws_cloudwatch_dashboard" "main" {
 # ================================================================ LOGS INSIGHTS (consultas guardadas)
 # Formato de log de Shlink (config/autoload/logger.global.php):
 #   [%datetime%] [<request_id>] %channel%.%level_name% - %message%
-# (LOGS_FORMAT=console por defecto). Se parsea con regex para ser tolerante.
+# (LOGS_FORMAT=console por defecto). Verificado en produccion: el servidor de la
+# imagen la envuelve como  time=... level=INFO msg="<linea de Shlink>" logger=server
+# por eso el regex no se ancla al inicio (^) y el mensaje termina en la comilla.
 locals {
-  insights_parse = "parse @message /^\\[(?<log_ts>[^\\]]*)\\] \\[(?<request_id>[^\\]]*)\\] (?<channel>[^.\\s]+)\\.(?<level>\\w+) - (?<msg>.*)/"
+  insights_parse = "parse @message /\\[(?<log_ts>[^\\]]*)\\] \\[(?<request_id>[^\\]]*)\\] (?<channel>[^.\\s]+)\\.(?<level>\\w+) - (?<msg>[^\"]*)/"
 }
 
 resource "aws_cloudwatch_query_definition" "by_request_id" {

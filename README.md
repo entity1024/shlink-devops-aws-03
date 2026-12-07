@@ -138,7 +138,9 @@ terraform output
 | Variable | `ALLOWED_CIDR` | tu IP pública en `/32` (obligatoria; el pipeline no abre el ALB a `0.0.0.0/0`) |
 | Environment | `production` | *Required reviewers* = tu usuario · *Deployment branches* = `main` |
 
-No hace falta ningún **secret**: la autenticación con AWS es por OIDC.
+| Secret (opcional) | `ALERT_EMAIL` | email suscrito al SNS de alertas. Es *secret* y no *variable* porque el repo es público y el plan se publica en el resumen del job |
+
+Para AWS no hace falta ningún secret: la autenticación es por OIDC. Al aplicar con `ALERT_EMAIL`, AWS envía un correo de confirmación que hay que aceptar.
 
 ```bash
 R=<owner>/<repo>

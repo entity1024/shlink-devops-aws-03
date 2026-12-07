@@ -10,14 +10,43 @@ Shlink 5.1.9 **no expone metricas Prometheus**: ni la documentacion de variables
 (<https://github.com/shlinkio/shlink/blob/main/CHANGELOG.md>) mencionan `/metrics`, Prometheus u OpenTelemetry.
 Lo unico relacionado es `LOGS_FORMAT` (`console`|`json`). Por tanto las fuentes de SLI son las metricas
 del ALB y del target group (namespace `AWS/ApplicationELB`), medidas desde el exterior de la app.
-No se verifico dentro del contenedor (no hay acceso); si el estudiante lo comprueba, que lo documente.
+**Verificado en produccion (2026-12-07)**: `GET /metrics`, `/rest/metrics`, `/rest/v3/metrics` y `/prometheus` devuelven 404 contra el
+puerto de la app (8080, via ALB). Por eso, ademas del ALB, la senal propia de la aplicacion se obtiene de su **access log** con
+*metric filters* (ver "Metricas custom de la aplicacion").
 
 | Capa | Metricas |
 |---|---|
 | RED (ALB/target group) | `RequestCount`, `HTTPCode_Target_4XX/5XX_Count`, `HTTPCode_ELB_4XX/5XX_Count`, `TargetResponseTime` (p50/p95/p99), `HealthyHostCount`, `UnHealthyHostCount` |
 | USE (ECS) | `AWS/ECS` `CPUUtilization`, `MemoryUtilization` (sin Container Insights) |
 | USE (RDS) | `AWS/RDS` `CPUUtilization`, `DatabaseConnections` |
+| Aplicacion (custom) | `Shlink/App`: `RedirectsExitosos`, `CodigosInvalidos`, `Respuestas5xxApp`, `ErroresShlink`, `ShortUrlsCreadas` (metric filters) |
 | Logs | Log group `/ecs/shlink-shlink` (7 dias), consultas guardadas `shlink/...` |
+
+## Metricas custom de la aplicacion (metric filters)
+
+Shlink escribe una linea de access log por peticion. El servidor de la imagen la envuelve asi (verificado en produccion):
+
+```
+time=2026-12-07T15:50:44.010Z level=INFO msg="[2026-12-07T15:50:44.010170+00:00] [<request_id>] Access.INFO - GET /trafico-demo 302 0" logger=server
+```
+
+`infra/observability.tf` define un `aws_cloudwatch_log_metric_filter` por metrica (namespace `Shlink/App`, valor 1 por coincidencia, 0 por defecto).
+Los patrones se validaron con `aws logs test-metric-filter` contra lineas reales:
+
+| Metrica | Patron (resumen) | Que mide |
+|---|---|---|
+| `RedirectsExitosos` | `GET /<codigo> 30[12]` | redirects de short URLs validas (caso de uso principal) |
+| `CodigosInvalidos` | `GET /<codigo> 404` | codigos inexistentes; excluye los 404 de `/rest/...` |
+| `Respuestas5xxApp` | `<METODO> <ruta> 5xx` | 5xx generados por Shlink (vision de la app, complementa `HTTPCode_Target_5XX_Count`) |
+| `ErroresShlink` | `Shlink.ERROR/CRITICAL/ALERT/EMERGENCY` | errores internos registrados (no WARNING) |
+| `ShortUrlsCreadas` | `POST /rest/v<n>/short-urls 200` | altas por la API (actividad de negocio) |
+
+El dashboard tiene una fila *Aplicacion* con estas series y la **tasa de codigos invalidos** (`100 * CodigosInvalidos / (RedirectsExitosos + CodigosInvalidos)`),
+que es la metrica "tasa de errores 4xx (codigos invalidos)" que la guia propone para el escenario A.
+
+Limitaciones: depende del formato del log (si una version futura de Shlink lo cambia, los filtros dejan de contar; revisar al subir de version);
+las metricas aparecen con la latencia de ingestion de CloudWatch Logs (~1 min); no hay latencia por peticion en el access log, por eso el SLO
+de latencia sigue saliendo del ALB.
 
 ## SLI, SLO y error budget
 

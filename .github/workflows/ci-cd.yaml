@@ -16,7 +16,9 @@
 #                          verificacion final NO usa HTTP desde el runner sino
 #                          la API de AWS (ECS services-stable + ELBv2
 #                          describe-target-health).
-#   Secrets: ninguno (OIDC, sin access keys).
+#   Secrets: ninguno para AWS (OIDC, sin access keys).
+#     ALERT_EMAIL (opcional) email suscrito al SNS de alertas. Es secret y no
+#                          variable porque el repo es publico.
 #   Environment `production` (Settings > Environments > New environment):
 #     - Required reviewers: agrega tu usuario (aprobacion manual antes del
 #       deploy; el job queda en "Waiting" hasta que apruebes).
@@ -121,6 +123,8 @@ jobs:
       cancel-in-progress: false
     env:
       PLAN_FILE: ${{ github.workspace }}/plan.txt
+      # Secret (no variable): el repo es publico. Vacio = sin suscripcion SNS.
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -213,6 +217,11 @@ jobs:
     concurrency:
       group: terraform-prod-state
       cancel-in-progress: false
+    env:
+      # Secret (no variable): el repo es publico y el plan completo se publica
+      # en el resumen. alert_email es sensitive en Terraform y GitHub enmascara
+      # el secret en los logs. Vacio = sin suscripcion SNS.
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
     defaults:
       run:
         working-directory: infra

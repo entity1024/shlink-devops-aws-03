@@ -107,6 +107,7 @@ Shlink 5.1.9 no expone métricas Prometheus, así que los SLIs se miden desde el
 | Alarma `shlink-slo-latency-p95` | p95 de `TargetResponseTime` > 0.5 s, 2 de 2 periodos de 5 min |
 | Alarma `shlink-unhealthy-hosts` | `UnHealthyHostCount` ≥ 1, 2 de 3 minutos |
 | SNS `shlink-alerts` | recibe ALARM y OK; suscripción email opcional (`alert_email`) |
+| Métricas custom `Shlink/App` | 5 *metric filters* sobre el access log de Shlink: redirects exitosos, códigos inválidos, 5xx de la app, errores internos y short URLs creadas. Shlink 5.1.9 no expone `/metrics` (verificado: 404) |
 | Logs Insights | 5 consultas guardadas `shlink/*` (por request_id, errores, parseo por nivel, volumen por minuto, línea de tiempo) |
 
 ### State y bootstrap: `infra/bootstrap`
