@@ -21,7 +21,7 @@
 variable "github_repository" {
   description = "Repositorio GitHub (owner/nombre) autorizado a asumir los roles OIDC."
   type        = string
-  default     = "entity1024/shlink-devops-aws-02"
+  default     = "entity1024/shlink-devops-aws-03"
 }
 
 variable "project_prefix" {
@@ -88,8 +88,8 @@ data "aws_iam_policy_document" "plan_trust" {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
       values = [
-        "repo:entity1024@62966481/shlink-devops-aws-02@1486570653:pull_request", # sub con IDs inmutables
-        "repo:entity1024/shlink-devops-aws-02:pull_request",                     # sub clasico
+        "repo:entity1024@62966481/shlink-devops-aws-03@1487098450:pull_request", # sub con IDs inmutables
+        "repo:entity1024/shlink-devops-aws-03:pull_request",                     # sub clasico
       ]
     }
   }
@@ -179,8 +179,8 @@ data "aws_iam_policy_document" "deploy_trust" {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
       values = [
-        "repo:entity1024@62966481/shlink-devops-aws-02@1486570653:environment:production", # sub con IDs inmutables
-        "repo:entity1024/shlink-devops-aws-02:environment:production",                     # sub clasico
+        "repo:entity1024@62966481/shlink-devops-aws-03@1487098450:environment:production", # sub con IDs inmutables
+        "repo:entity1024/shlink-devops-aws-03:environment:production",                     # sub clasico
       ]
     }
   }
