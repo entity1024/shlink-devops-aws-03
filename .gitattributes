@@ -1,0 +1,10 @@
+# Terraform y CI siempre con LF, sin importar el SO. Con core.autocrlf=true en
+# Windows, los .tf salian con CRLF y los heredocs de Terraform arrastraban "\r":
+# un plan local mostraba cambios fantasma frente a lo desplegado por el pipeline.
+*.tf     text eol=lf
+*.tfvars text eol=lf
+*.hcl    text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.sh     text eol=lf
+*.ps1    text eol=crlf

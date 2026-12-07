@@ -16,9 +16,12 @@ variable "allowed_cidr" {
 }
 
 variable "alert_email" {
-  description = "Email para las alertas de CloudWatch (SNS). Vacio = sin suscripcion. No lo commitees: usa -var o TF_VAR_alert_email."
+  description = "Email para las alertas de CloudWatch (SNS). Vacio = sin suscripcion. No lo commitees: en CI llega del secret ALERT_EMAIL via TF_VAR_alert_email."
   type        = string
   default     = ""
+  # Repo publico: el plan completo se publica en el resumen del job de deploy.
+  # sensitive hace que Terraform muestre "(sensitive value)" en lugar del email.
+  sensitive = true
 
   validation {
     condition     = var.alert_email == "" || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
