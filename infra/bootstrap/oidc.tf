@@ -24,6 +24,15 @@ variable "github_repository" {
   default     = "entity1024/shlink-devops-aws-03"
 }
 
+# Con "immutable subject" activado en el repo, GitHub emite el sub con los IDs
+# numericos de owner y repo (no cambian si el repo se renombra). Obtenerlo con:
+#   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+variable "github_immutable_sub_prefix" {
+  description = "Prefijo del claim sub con IDs inmutables (repo:<owner>@<owner_id>/<repo>@<repo_id>)."
+  type        = string
+  default     = "repo:entity1024@62966481/shlink-devops-aws-03@1487098450"
+}
+
 variable "project_prefix" {
   description = "Prefijo de nombres de recursos del stack envs/prod (project_name del modulo)."
   type        = string
@@ -44,6 +53,12 @@ locals {
   prod_lock_key_arn  = "${local.state_bucket_arn}/prod/terraform.tfstate.tflock"
 
   oidc_url = "token.actions.githubusercontent.com"
+
+  # Prefijos aceptados del claim sub: con IDs inmutables y clasico (owner/repo).
+  github_sub_prefixes = [
+    var.github_immutable_sub_prefix,
+    "repo:${var.github_repository}",
+  ]
 
   # Solo los 2 roles de ECS. NO usar "role/shlink-*": incluiria los roles de
   # GitHub (shlink-github-*) y el pipeline podria darse permisos de admin.
@@ -87,10 +102,7 @@ data "aws_iam_policy_document" "plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
-      values = [
-        "repo:entity1024@62966481/shlink-devops-aws-03@1487098450:pull_request", # sub con IDs inmutables
-        "repo:entity1024/shlink-devops-aws-03:pull_request",                     # sub clasico
-      ]
+      values   = [for p in local.github_sub_prefixes : "${p}:pull_request"]
     }
   }
 }
@@ -178,10 +190,7 @@ data "aws_iam_policy_document" "deploy_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_url}:sub"
-      values = [
-        "repo:entity1024@62966481/shlink-devops-aws-03@1487098450:environment:production", # sub con IDs inmutables
-        "repo:entity1024/shlink-devops-aws-03:environment:production",                     # sub clasico
-      ]
+      values   = [for p in local.github_sub_prefixes : "${p}:environment:production"]
     }
   }
 }
