@@ -1,6 +1,6 @@
 config {
-  # Ya no hay modulos: la configuracion vive en infra/*.tf.
-  call_module_type = "none"
+  # Analiza tambien los modulos locales (infra/modules/network y compute).
+  call_module_type = "local"
 }
 
 plugin "terraform" {

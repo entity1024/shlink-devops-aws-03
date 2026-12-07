@@ -1,10 +1,12 @@
+data "aws_region" "current" {}
+
 locals {
   image_uri = "${aws_ecr_repository.shlink.repository_url}:${var.container_image}"
 }
 
 # ---------------------------------------------------------------- ECR
 resource "aws_ecr_repository" "shlink" {
-  name = "${local.project_name}-shlink"
+  name = "${var.project_name}-shlink"
   # IMMUTABLE: un tag no se puede sobrescribir, por eso hay que usar siempre tags
   # versionados (ej. 5.1.9, 5.1.9-1) y NUNCA "latest". Para re-subir la misma
   # version hay que cambiar de tag.
@@ -16,7 +18,7 @@ resource "aws_ecr_repository" "shlink" {
   }
 
   tags = {
-    Name = "${local.project_name}-ecr"
+    Name = "${var.project_name}-ecr"
   }
 }
 
@@ -39,11 +41,11 @@ resource "aws_ecr_lifecycle_policy" "shlink" {
 
 # ---------------------------------------------------------------- Logs
 resource "aws_cloudwatch_log_group" "shlink" {
-  name              = "/ecs/${local.project_name}-shlink"
+  name              = "/ecs/${var.project_name}-shlink"
   retention_in_days = 7
 
   tags = {
-    Name = "${local.project_name}-logs"
+    Name = "${var.project_name}-logs"
   }
 }
 
@@ -54,7 +56,7 @@ resource "random_password" "initial_api_key" {
 }
 
 resource "aws_secretsmanager_secret" "initial_api_key" {
-  name                    = "${local.project_name}-initial-api-key"
+  name                    = "${var.project_name}-initial-api-key"
   recovery_window_in_days = 0
 }
 
@@ -76,7 +78,7 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 }
 
 resource "aws_iam_role" "execution" {
-  name               = "${local.project_name}-ecs-execution-role"
+  name               = "${var.project_name}-ecs-execution-role"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
 }
 
@@ -86,7 +88,7 @@ resource "aws_iam_role_policy_attachment" "execution" {
 }
 
 resource "aws_iam_role_policy" "execution_secrets" {
-  name = "${local.project_name}-read-secrets"
+  name = "${var.project_name}-read-secrets"
   role = aws_iam_role.execution.id
 
   policy = jsonencode({
@@ -95,7 +97,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
       Effect = "Allow"
       Action = ["secretsmanager:GetSecretValue"]
       Resource = [
-        aws_secretsmanager_secret.database_password.arn,
+        var.database_password_secret_arn,
         aws_secretsmanager_secret.initial_api_key.arn,
       ]
     }]
@@ -104,21 +106,21 @@ resource "aws_iam_role_policy" "execution_secrets" {
 
 # Task role vacio: Shlink no llama a ninguna API de AWS.
 resource "aws_iam_role" "task" {
-  name               = "${local.project_name}-ecs-task-role"
+  name               = "${var.project_name}-ecs-task-role"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
 }
 
 # ---------------------------------------------------------------- ECS
 resource "aws_ecs_cluster" "main" {
-  name = "${local.project_name}-cluster"
+  name = "${var.project_name}-cluster"
 
   tags = {
-    Name = "${local.project_name}-cluster"
+    Name = "${var.project_name}-cluster"
   }
 }
 
 resource "aws_ecs_task_definition" "shlink" {
-  family                   = "${local.project_name}-shlink"
+  family                   = "${var.project_name}-shlink"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = 256
@@ -148,15 +150,15 @@ resource "aws_ecs_task_definition" "shlink" {
       { name = "DEFAULT_DOMAIN", value = aws_lb.main.dns_name },
       { name = "IS_HTTPS_ENABLED", value = "false" },
       { name = "DB_DRIVER", value = "postgres" },
-      { name = "DB_HOST", value = aws_db_instance.main.address },
-      { name = "DB_PORT", value = tostring(aws_db_instance.main.port) },
-      { name = "DB_NAME", value = aws_db_instance.main.db_name },
-      { name = "DB_USER", value = local.db_user },
+      { name = "DB_HOST", value = var.db_host },
+      { name = "DB_PORT", value = tostring(var.db_port) },
+      { name = "DB_NAME", value = var.db_name },
+      { name = "DB_USER", value = var.db_user },
     ]
 
     # Ambos secretos son STRING plano -> valueFrom es el ARN directo.
     secrets = [
-      { name = "DB_PASSWORD", valueFrom = aws_secretsmanager_secret.database_password.arn },
+      { name = "DB_PASSWORD", valueFrom = var.database_password_secret_arn },
       { name = "INITIAL_API_KEY", valueFrom = aws_secretsmanager_secret.initial_api_key.arn },
     ]
 
@@ -171,12 +173,12 @@ resource "aws_ecs_task_definition" "shlink" {
   }])
 
   tags = {
-    Name = "${local.project_name}-task"
+    Name = "${var.project_name}-task"
   }
 }
 
 resource "aws_ecs_service" "shlink" {
-  name            = "${local.project_name}-service"
+  name            = "${var.project_name}-service"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.shlink.arn
   desired_count   = 1
@@ -185,8 +187,8 @@ resource "aws_ecs_service" "shlink" {
   health_check_grace_period_seconds = 240
 
   network_configuration {
-    subnets          = aws_subnet.private[*].id
-    security_groups  = [aws_security_group.app.id]
+    subnets          = var.private_subnet_ids
+    security_groups  = [var.app_security_group_id]
     assign_public_ip = false
   }
 
@@ -211,22 +213,22 @@ resource "aws_ecs_service" "shlink" {
 
 # ---------------------------------------------------------------- ALB
 resource "aws_lb" "main" {
-  name               = "${local.project_name}-alb"
+  name               = "${var.project_name}-alb"
   internal           = false
   load_balancer_type = "application"
-  security_groups    = [aws_security_group.alb.id]
-  subnets            = aws_subnet.public[*].id
+  security_groups    = [var.alb_security_group_id]
+  subnets            = var.public_subnet_ids
 
   tags = {
-    Name = "${local.project_name}-alb"
+    Name = "${var.project_name}-alb"
   }
 }
 
 resource "aws_lb_target_group" "shlink" {
-  name                 = "${local.project_name}-tg"
+  name                 = "${var.project_name}-tg"
   port                 = 8080
   protocol             = "HTTP"
-  vpc_id               = aws_vpc.main.id
+  vpc_id               = var.vpc_id
   target_type          = "ip"
   deregistration_delay = 30
 
@@ -242,7 +244,7 @@ resource "aws_lb_target_group" "shlink" {
   }
 
   tags = {
-    Name = "${local.project_name}-tg"
+    Name = "${var.project_name}-tg"
   }
 }
 

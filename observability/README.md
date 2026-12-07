@@ -1,6 +1,6 @@
 # Observabilidad (Camino 2: CloudWatch nativo)
 
-Implementado en `infra/observability.tf` y cableado en `infra/observability.tf`.
+Implementado en `infra/observability.tf` (root), que consume los outputs de `module.compute` (ALB, target group, ECS, log group).
 Recursos: dashboard `shlink-red-use`, 3 alarmas, topic SNS `shlink-alerts` (+ suscripcion email opcional) y 5 consultas guardadas de Logs Insights.
 
 ## Que se mide y de donde

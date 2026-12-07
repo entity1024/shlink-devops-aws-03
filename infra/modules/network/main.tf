@@ -1,35 +1,37 @@
+data "aws_region" "current" {}
+
 resource "aws_vpc" "main" {
-  cidr_block           = local.vpc_cidr
+  cidr_block           = var.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
 
-  tags = { Name = "${local.project_name}-vpc" }
+  tags = { Name = "${var.project_name}-vpc" }
 }
 
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
-  tags   = { Name = "${local.project_name}-igw" }
+  tags   = { Name = "${var.project_name}-igw" }
 }
 
 resource "aws_subnet" "public" {
-  count                   = length(local.public_subnet_cidrs)
+  count                   = length(var.public_subnet_cidrs)
   vpc_id                  = aws_vpc.main.id
-  cidr_block              = local.public_subnet_cidrs[count.index]
-  availability_zone       = local.availability_zones[count.index]
+  cidr_block              = var.public_subnet_cidrs[count.index]
+  availability_zone       = var.availability_zones[count.index]
   map_public_ip_on_launch = true
   tags = {
-    Name = "${local.project_name}-public-${count.index + 1}"
+    Name = "${var.project_name}-public-${count.index + 1}"
     Tier = "public"
   }
 }
 
 resource "aws_subnet" "private" {
-  count             = length(local.private_subnet_cidrs)
+  count             = length(var.private_subnet_cidrs)
   vpc_id            = aws_vpc.main.id
-  cidr_block        = local.private_subnet_cidrs[count.index]
-  availability_zone = local.availability_zones[count.index]
+  cidr_block        = var.private_subnet_cidrs[count.index]
+  availability_zone = var.availability_zones[count.index]
   tags = {
-    Name = "${local.project_name}-private-${count.index + 1}"
+    Name = "${var.project_name}-private-${count.index + 1}"
     Tier = "private"
   }
 }
@@ -40,7 +42,7 @@ resource "aws_route_table" "public" {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.main.id
   }
-  tags = { Name = "${local.project_name}-public-rt" }
+  tags = { Name = "${var.project_name}-public-rt" }
 }
 
 resource "aws_route_table_association" "public" {
@@ -51,7 +53,7 @@ resource "aws_route_table_association" "public" {
 
 resource "aws_route_table" "private" {
   vpc_id = aws_vpc.main.id
-  tags   = { Name = "${local.project_name}-private-rt" }
+  tags   = { Name = "${var.project_name}-private-rt" }
 }
 
 resource "aws_route_table_association" "private" {
@@ -63,35 +65,35 @@ resource "aws_route_table_association" "private" {
 # Los grupos de seguridad no llevan reglas inline: las reglas cruzadas entre SGs
 # (app <-> db <-> alb <-> endpoints) generarian dependencias circulares.
 resource "aws_security_group" "alb" {
-  name        = "${local.project_name}-alb-sg"
+  name        = "${var.project_name}-alb-sg"
   description = "HTTP public access to ALB"
   vpc_id      = aws_vpc.main.id
 
-  tags = { Name = "${local.project_name}-alb-sg" }
+  tags = { Name = "${var.project_name}-alb-sg" }
 }
 
 resource "aws_security_group" "app" {
-  name        = "${local.project_name}-app-sg"
+  name        = "${var.project_name}-app-sg"
   description = "Shlink traffic from ALB"
   vpc_id      = aws_vpc.main.id
 
-  tags = { Name = "${local.project_name}-app-sg" }
+  tags = { Name = "${var.project_name}-app-sg" }
 }
 
 resource "aws_security_group" "database" {
-  name        = "${local.project_name}-db-sg"
+  name        = "${var.project_name}-db-sg"
   description = "PostgreSQL traffic only from Shlink"
   vpc_id      = aws_vpc.main.id
 
-  tags = { Name = "${local.project_name}-db-sg" }
+  tags = { Name = "${var.project_name}-db-sg" }
 }
 
 resource "aws_security_group" "endpoints" {
-  name        = "${local.project_name}-vpce-sg"
+  name        = "${var.project_name}-vpce-sg"
   description = "HTTPS from Shlink tasks to VPC interface endpoints"
   vpc_id      = aws_vpc.main.id
 
-  tags = { Name = "${local.project_name}-vpce-sg" }
+  tags = { Name = "${var.project_name}-vpce-sg" }
 }
 
 # --- ALB ---
@@ -177,7 +179,7 @@ resource "aws_vpc_endpoint" "s3" {
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
 
-  tags = { Name = "${local.project_name}-vpce-s3" }
+  tags = { Name = "${var.project_name}-vpce-s3" }
 }
 
 locals {
@@ -194,5 +196,5 @@ resource "aws_vpc_endpoint" "interface" {
   security_group_ids  = [aws_security_group.endpoints.id]
   private_dns_enabled = true
 
-  tags = { Name = "${local.project_name}-vpce-${each.key}" }
+  tags = { Name = "${var.project_name}-vpce-${each.key}" }
 }

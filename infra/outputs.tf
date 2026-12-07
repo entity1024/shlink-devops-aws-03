@@ -1,25 +1,25 @@
 output "vpc_id" {
-  value = aws_vpc.main.id
+  value = module.network.vpc_id
 }
 
 output "alb_dns_name" {
-  value = aws_lb.main.dns_name
+  value = module.compute.alb_dns_name
 }
 
 output "ecr_repository_url" {
-  value = aws_ecr_repository.shlink.repository_url
+  value = module.compute.ecr_repository_url
 }
 
 output "ecs_cluster_name" {
-  value = aws_ecs_cluster.main.name
+  value = module.compute.ecs_cluster_name
 }
 
 output "ecs_service_name" {
-  value = aws_ecs_service.shlink.name
+  value = module.compute.ecs_service_name
 }
 
 output "initial_api_key_secret_arn" {
-  value = aws_secretsmanager_secret.initial_api_key.arn
+  value = module.compute.initial_api_key_secret_arn
 }
 
 output "database_endpoint" {

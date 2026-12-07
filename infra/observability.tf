@@ -2,9 +2,9 @@ locals {
   # Presupuesto de error (%) derivado del SLO de disponibilidad.
   error_budget_pct = 100 - var.slo_availability_target
 
-  alb_dims = ["LoadBalancer", aws_lb.main.arn_suffix]
-  tg_dims  = ["TargetGroup", aws_lb_target_group.shlink.arn_suffix, "LoadBalancer", aws_lb.main.arn_suffix]
-  ecs_dims = ["ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.shlink.name]
+  alb_dims = ["LoadBalancer", module.compute.alb_arn_suffix]
+  tg_dims  = ["TargetGroup", module.compute.target_group_arn_suffix, "LoadBalancer", module.compute.alb_arn_suffix]
+  ecs_dims = ["ClusterName", module.compute.ecs_cluster_name, "ServiceName", module.compute.ecs_service_name]
   rds_dims = ["DBInstanceIdentifier", aws_db_instance.main.identifier]
 
   dashboard_name = "${local.project_name}-red-use"
@@ -58,8 +58,8 @@ resource "aws_cloudwatch_metric_alarm" "slo_availability" {
       period      = local.alarm_period_seconds
       stat        = "Sum"
       dimensions = {
-        LoadBalancer = aws_lb.main.arn_suffix
-        TargetGroup  = aws_lb_target_group.shlink.arn_suffix
+        LoadBalancer = module.compute.alb_arn_suffix
+        TargetGroup  = module.compute.target_group_arn_suffix
       }
     }
   }
@@ -72,8 +72,8 @@ resource "aws_cloudwatch_metric_alarm" "slo_availability" {
       period      = local.alarm_period_seconds
       stat        = "Sum"
       dimensions = {
-        LoadBalancer = aws_lb.main.arn_suffix
-        TargetGroup  = aws_lb_target_group.shlink.arn_suffix
+        LoadBalancer = module.compute.alb_arn_suffix
+        TargetGroup  = module.compute.target_group_arn_suffix
       }
     }
   }
@@ -89,8 +89,8 @@ resource "aws_cloudwatch_metric_alarm" "slo_latency" {
   extended_statistic = "p95"
   period             = local.alarm_period_seconds
   dimensions = {
-    LoadBalancer = aws_lb.main.arn_suffix
-    TargetGroup  = aws_lb_target_group.shlink.arn_suffix
+    LoadBalancer = module.compute.alb_arn_suffix
+    TargetGroup  = module.compute.target_group_arn_suffix
   }
 
   comparison_operator = "GreaterThanThreshold"
@@ -113,8 +113,8 @@ resource "aws_cloudwatch_metric_alarm" "unhealthy_hosts" {
   statistic   = "Maximum"
   period      = 60
   dimensions = {
-    LoadBalancer = aws_lb.main.arn_suffix
-    TargetGroup  = aws_lb_target_group.shlink.arn_suffix
+    LoadBalancer = module.compute.alb_arn_suffix
+    TargetGroup  = module.compute.target_group_arn_suffix
   }
 
   comparison_operator = "GreaterThanOrEqualToThreshold"
@@ -280,7 +280,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "Logs recientes de Shlink (Logs Insights)"
           region = local.region
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.shlink.name}' | fields @timestamp, @logStream, @message | sort @timestamp desc | limit 50"
+          query  = "SOURCE '${module.compute.log_group_name}' | fields @timestamp, @logStream, @message | sort @timestamp desc | limit 50"
         }
       },
     ]
@@ -297,7 +297,7 @@ locals {
 
 resource "aws_cloudwatch_query_definition" "by_request_id" {
   name            = "${local.project_name}/buscar-por-request-id"
-  log_group_names = [aws_cloudwatch_log_group.shlink.name]
+  log_group_names = [module.compute.log_group_name]
 
   # Sustituir REQUEST_ID_AQUI por el valor (cabecera X-Request-Id si la respuesta la trae)
   # y ajustar el rango de tiempo al de la grafica del dashboard.
@@ -311,7 +311,7 @@ resource "aws_cloudwatch_query_definition" "by_request_id" {
 
 resource "aws_cloudwatch_query_definition" "errors" {
   name            = "${local.project_name}/errores-y-warnings"
-  log_group_names = [aws_cloudwatch_log_group.shlink.name]
+  log_group_names = [module.compute.log_group_name]
 
   query_string = <<-EOT
     fields @timestamp, @logStream, @message
@@ -323,7 +323,7 @@ resource "aws_cloudwatch_query_definition" "errors" {
 
 resource "aws_cloudwatch_query_definition" "parsed_by_level" {
   name            = "${local.project_name}/parseado-request-id-nivel"
-  log_group_names = [aws_cloudwatch_log_group.shlink.name]
+  log_group_names = [module.compute.log_group_name]
 
   query_string = <<-EOT
     fields @timestamp, @message
@@ -336,7 +336,7 @@ resource "aws_cloudwatch_query_definition" "parsed_by_level" {
 
 resource "aws_cloudwatch_query_definition" "volume_over_time" {
   name            = "${local.project_name}/volumen-por-minuto-y-nivel"
-  log_group_names = [aws_cloudwatch_log_group.shlink.name]
+  log_group_names = [module.compute.log_group_name]
 
   # Para correlacionar con el pico de RequestCount/5xx del dashboard: usar el mismo
   # rango de tiempo y comparar los intervalos de 1 minuto.
@@ -350,7 +350,7 @@ resource "aws_cloudwatch_query_definition" "volume_over_time" {
 
 resource "aws_cloudwatch_query_definition" "timeline_window" {
   name            = "${local.project_name}/linea-de-tiempo-ventana-incidente"
-  log_group_names = [aws_cloudwatch_log_group.shlink.name]
+  log_group_names = [module.compute.log_group_name]
 
   # Todos los eventos del rango seleccionado (el de la alarma), en orden cronologico.
   query_string = <<-EOT
