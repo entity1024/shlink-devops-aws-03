@@ -147,7 +147,7 @@ El state remote es archivo que se guarda en S3 para que no dependa de una comput
 
 De esto se encarga la base de datos, persistiendo las URLs acortados por Shlink ante reinicios o actualizaciones del Docker. Por supuesto, si se aplica un terraform destroy, la base de datos también desaparece.
 
-## C — PROBLEMAS ENCONTRADOS Y SU RESOLUCIÓN.
+## C. PROBLEMAS ENCONTRADOS Y SU RESOLUCIÓN.
 
 ### C.1: Pipeline no podía autenticarse en AWS
 
