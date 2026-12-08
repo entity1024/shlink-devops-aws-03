@@ -61,5 +61,5 @@ Capturas en [`docs/evidencias/`](docs/evidencias/), con fecha y hora visibles.
 |---|---|---|
 | 1 | Pipeline: PR validado, merge a `main` y deploy aprobado | ![Pipeline](docs/evidencias/01-actions.png) |
 | 2 | Aplicación probada desde Postman: `/rest/health`, creación y redirección de una URL corta por el ALB | ![Funcionamiento en Postman](docs/evidencias/Funcionamiento-Postman.gif) |
-| 3 | Dashboard `shlink-red-use` con los SLOs en estado saludable | ![Dashboard](docs/evidencias/03-dashboard.png) |
+| 3 | CloudWatch: dashboard `shlink-red-use` y resumen de alarmas, con el SLO de latencia p95 en `ALARM` | ![Panel de CloudWatch](docs/evidencias/Panel-Cloudwatch.gif) |
 | 4 | Alarma de SLO disparada a propósito y email de SNS recibido ([cómo se generó](observability/README.md)) | ![Alerta](docs/evidencias/04-alerta.png) |
