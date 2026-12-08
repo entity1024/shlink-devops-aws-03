@@ -62,4 +62,4 @@ Capturas en [`docs/evidencias/`](docs/evidencias/), con fecha y hora visibles.
 | 1 | Pipeline: PR validado, merge a `main` y deploy aprobado | ![Pipeline](docs/evidencias/01-actions.png) |
 | 2 | Aplicación probada desde Postman: `/rest/health`, creación y redirección de una URL corta por el ALB | ![Funcionamiento en Postman](docs/evidencias/Funcionamiento-Postman.gif) |
 | 3 | CloudWatch: dashboard `shlink-red-use` y resumen de alarmas, con el SLO de latencia p95 en `ALARM` | ![Panel de CloudWatch](docs/evidencias/Panel-Cloudwatch.gif) |
-| 4 | Alarma de SLO disparada a propósito y email de SNS recibido ([cómo se generó](observability/README.md)) | ![Alerta](docs/evidencias/04-alerta.png) |
+| 4 | Alarma `shlink-slo-availability-5xx-rate` forzada a `ALARM` con `aws cloudwatch set-alarm-state` (sin afectar la app) y emails de SNS recibidos: ALARM y vuelta a OK ([otras formas de dispararla](observability/README.md)) | ![Notificación por correo](docs/evidencias/Notificacion-Correo.gif) |
